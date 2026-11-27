@@ -146,7 +146,7 @@ class RetroCreatePlaylist(task_eval.TaskEval):
 
   def initialize_task(self, env: interface.AsyncEnv):
     super().initialize_task(env)
-    user_data_generation.clear_internal_storage(env)
+    file_utils.clear_directory(device_constants.MUSIC_DATA, env.controller)
     _clear_playlist_dbs(env)
 
     for file in self.params['files'] + self.params['noise_files']:
@@ -171,7 +171,7 @@ class RetroCreatePlaylist(task_eval.TaskEval):
 
   def tear_down(self, env: interface.AsyncEnv):
     super().tear_down(env)
-    user_data_generation.clear_internal_storage(env)
+    file_utils.clear_directory(device_constants.MUSIC_DATA, env.controller)
     _clear_playlist_dbs(env)
 
   @classmethod

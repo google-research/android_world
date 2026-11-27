@@ -452,18 +452,29 @@ def _draw_text(text: str, font_size: int = 24) -> Image.Image:
 
 
 def clear_internal_storage(env: interface.AsyncEnv) -> None:
-  """Deletes all files from internal storage, leaving directory structure intact."""
+  """Clears shared files on the eval device while preserving Android app data."""
   adb_command = [
       "shell",
       "find",
       device_constants.EMULATOR_DATA,
-      "-mindepth",
-      "1",
+      # Prune before descending. Merely filtering matching files still walks
+      # restricted directories. find -delete would imply depth-first traversal.
+      "-path",
+      device_constants.EMULATOR_DATA.rstrip("/") + "/Android",
+      "-prune",
+      "-o",
       "-type",
-      "f",  # Regular file.
-      "-delete",
+      "f",
+      "-exec",
+      "rm",
+      "-f",
+      "{}",
+      "+",
   ]
-  adb_utils.issue_generic_request(adb_command, env.controller)
+  adb_utils.check_ok(
+      adb_utils.issue_generic_request(adb_command, env.controller),
+      "Failed to clear shared eval storage.",
+  )
 
 
 def _clear_external_downloads(env: interface.AsyncEnv) -> None:

@@ -18,10 +18,17 @@ from unittest import mock
 from absl.testing import absltest
 from android_env.proto import adb_pb2
 from android_world.task_evals.common_validators import file_validators
+from android_world.task_evals.utils import user_data_generation
 from android_world.utils import test_utils
 
 
-class TestCreateFile(test_utils.AdbEvalTestBase):
+class _FileValidatorTestBase(test_utils.AdbEvalTestBase):
+  def setUp(self):
+    super().setUp()
+    self.enter_context(mock.patch.object(user_data_generation, "clear_device_storage"))
+
+
+class TestCreateFile(_FileValidatorTestBase):
 
   def setUp(self):
     super().setUp()
@@ -62,7 +69,7 @@ class TestCreateFile(test_utils.AdbEvalTestBase):
     self.assertFalse(test_utils.perform_task(task, env.base_env))
 
 
-class TestDeleteFile(test_utils.AdbEvalTestBase):
+class TestDeleteFile(_FileValidatorTestBase):
 
   def test_is_successful(
       self,
@@ -129,7 +136,7 @@ class TestDeleteFile(test_utils.AdbEvalTestBase):
     self.mock_create_random_files.assert_called()
 
 
-class TestMoveFile(test_utils.AdbEvalTestBase):
+class TestMoveFile(_FileValidatorTestBase):
 
   def setUp(self):
     super().setUp()
