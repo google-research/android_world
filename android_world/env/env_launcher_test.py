@@ -62,7 +62,11 @@ class EnvLauncherTest(absltest.TestCase):
             ),
         )
     )
-    mock_controller.assert_called_with(mock_android_env)
+    mock_controller.assert_called_with(
+        mock_android_env,
+        a11y_method=android_world_controller.A11yMethod.A11Y_FORWARDER_APP,
+        install_a11y_forwarding_app=True,
+    )
     mock_async_android_env.assert_called_with(mock_controller.return_value)
 
 

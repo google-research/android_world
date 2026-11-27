@@ -161,6 +161,29 @@ class AndroidWorldControllerTest(absltest.TestCase):
     self.assertEqual(forest, 'success')
     mock_refresh_env.assert_called_once()
 
+  @mock.patch.object(android_world_controller, 'get_controller')
+  def test_reconnect_preserves_uiautomator(self, mock_get_controller):
+    original_env = mock.Mock()
+    config = original_env._coordinator._simulator._config
+    config.emulator_launcher.emulator_console_port = 5564
+    config.emulator_launcher.grpc_port = 8564
+    config.adb_controller.adb_path = 'adb'
+    method = android_world_controller.A11yMethod.UIAUTOMATOR
+    controller = android_world_controller.AndroidWorldController(
+        original_env, a11y_method=method, install_a11y_forwarding_app=False
+    )
+
+    controller.refresh_env()
+
+    mock_get_controller.assert_called_once_with(
+        console_port=5564,
+        adb_path='adb',
+        grpc_port=8564,
+        a11y_method=method,
+        install_a11y_forwarding_app=False,
+    )
+    self.assertIs(controller.env, mock_get_controller.return_value.env)
+
   def test_pull_file(self):
     file_contents = 'test file contents'
     remote_file_path = create_file_with_contents(file_contents)
@@ -169,10 +192,11 @@ class AndroidWorldControllerTest(absltest.TestCase):
 
     with env.pull_file(remote_file_path) as local_dir:
       local_path = os.path.split(remote_file_path)[1]
-      local_file = open(
-          file_utils.convert_to_posix_path(local_dir, local_path), 'r'
-      )
-      self.assertEqual(open(remote_file_path, 'r').read(), local_file.read())
+      with (
+          open(file_utils.convert_to_posix_path(local_dir, local_path)) as local,
+          open(remote_file_path) as remote,
+      ):
+        self.assertEqual(remote.read(), local.read())
 
     self.mock_copy_db.assert_called_once_with(
         os.path.dirname(remote_file_path), env._env, None
