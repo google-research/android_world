@@ -20,8 +20,8 @@ from typing import Any
 from android_world.env import adb_utils
 from android_world.env import device_constants
 from android_world.env import interface
+from android_world.env.setup_device import apps
 from android_world.task_evals import task_eval
-from android_world.task_evals.utils import user_data_generation
 from android_world.utils import datetime_utils
 from android_world.utils import file_utils
 
@@ -55,7 +55,6 @@ class BrowserTask(task_eval.TaskEval):
 
   def initialize_task(self, env: interface.AsyncEnv):
     super().initialize_task(env)
-    user_data_generation.clear_device_storage(env)
     chrome_activity = adb_utils.extract_package_name(
         adb_utils.get_adb_activity('chrome')  # pyrefly: ignore[bad-argument-type]
     )
@@ -69,6 +68,7 @@ class BrowserTask(task_eval.TaskEval):
         'android.permission.POST_NOTIFICATIONS',
         env.controller,
     )
+    apps.ChromeApp.finish_first_run(env)
 
     html = self.HTML.replace('%%SEED%%', str(self.params['browser_task_seed']))
     task_html_path = file_utils.convert_to_posix_path(
@@ -86,7 +86,8 @@ class BrowserTask(task_eval.TaskEval):
 
   def tear_down(self, env: interface.AsyncEnv):
     super().tear_down(env)
-    user_data_generation.clear_device_storage(env)
+    file_utils.remove_single_file('task.html', device_constants.DOWNLOAD_DATA,
+                                  env.controller)
     adb_utils.clear_app_data(
         adb_utils.extract_package_name(adb_utils.get_adb_activity('chrome')),  # pyrefly: ignore[bad-argument-type]
         env.controller,

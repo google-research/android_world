@@ -24,8 +24,10 @@ import os
 import time
 from typing import Iterable
 from absl import logging
+from android_world.env import actuation
 from android_world.env import adb_utils
 from android_world.env import interface
+from android_world.env import json_action
 from android_world.env import tools
 from android_world.task_evals.information_retrieval import joplin_app_utils
 from android_world.utils import file_utils
@@ -156,21 +158,46 @@ class ChromeApp(AppSetup):
   @classmethod
   def setup(cls, env: interface.AsyncEnv) -> None:
     super().setup(env)
+    cls.finish_first_run(env)
 
-    # Click through onboarding screens during first time launch.
-    adb_utils.launch_app(cls.app_name, env.controller)
+  @classmethod
+  def finish_first_run(cls, env: interface.AsyncEnv) -> None:
+    """Finish supported Chrome onboarding before an agent starts its task."""
+    choices = {"Accept & continue", "Use without an account", "No thanks"}
+    address_bar = {"Search or type web address", "Search or enter address"}
+    ready = False
+    package = cls.package_name()
+    component = adb_utils.get_adb_activity(cls.app_name)
+    adb_utils.check_ok(
+        adb_utils.issue_generic_request(
+            ["shell", "am", "start", "-n", component], env.controller,
+            timeout_sec=15,
+        ),
+        "Chrome first-run launch failed",
+    )
     try:
-      controller = tools.AndroidToolController(env=env.controller)
-      time.sleep(2.0)
-      # Welcome screen.
-      controller.click_element("Accept & continue")
-      time.sleep(2.0)
-      # Turn on sync?
-      controller.click_element("No thanks")
-      time.sleep(2.0)
-      # Enable notifications?
-      controller.click_element("No thanks")
-      time.sleep(2.0)
+      deadline = time.monotonic() + 25
+      while time.monotonic() < deadline:
+        activity, _ = adb_utils.get_current_activity(env.controller)
+        if (activity or "").startswith(package + "/"):
+          elements = env.controller.get_ui_elements()
+          matches = [i for i, item in enumerate(elements) if item.text in choices]
+          if len(matches) == 1:
+            actuation.execute_adb_action(
+                json_action.JSONAction(action_type="click", index=matches[0]),
+                elements, (0, 0), env.controller,
+            )
+            ready = False
+          elif not matches and any(item.text in address_bar for item in elements):
+            if ready:
+              return
+            ready = True
+          else:
+            ready = False
+        else:
+          ready = False
+        time.sleep(0.5)
+      raise RuntimeError("Chrome first-run setup did not reach its address bar")
     finally:
       adb_utils.close_app(cls.app_name, env.controller)
 
