@@ -28,6 +28,7 @@ from android_world.env import actuation
 from android_world.env import adb_utils
 from android_world.env import interface
 from android_world.env import json_action
+from android_world.env import representation_utils
 from android_world.env import tools
 from android_world.task_evals.information_retrieval import joplin_app_utils
 from android_world.utils import file_utils
@@ -162,12 +163,12 @@ class ChromeApp(AppSetup):
 
   @classmethod
   def finish_first_run(cls, env: interface.AsyncEnv) -> None:
-    """Finish supported Chrome onboarding before an agent starts its task."""
+    """Complete Chrome onboarding using the current foreground UI hierarchy."""
     choices = {"Accept & continue", "Use without an account", "No thanks"}
     address_bar = {"Search or type web address", "Search or enter address"}
-    ready = False
     package = cls.package_name()
     component = adb_utils.get_adb_activity(cls.app_name)
+    dump_path = "/data/local/tmp/androidworld-chrome-first-run.xml"
     adb_utils.check_ok(
         adb_utils.issue_generic_request(
             ["shell", "am", "start", "-n", component], env.controller,
@@ -175,29 +176,57 @@ class ChromeApp(AppSetup):
         ),
         "Chrome first-run launch failed",
     )
+    stage = "waiting for Chrome"
     try:
       deadline = time.monotonic() + 25
       while time.monotonic() < deadline:
         activity, _ = adb_utils.get_current_activity(env.controller)
-        if (activity or "").startswith(package + "/"):
-          elements = env.controller.get_ui_elements()
-          matches = [i for i, item in enumerate(elements) if item.text in choices]
-          if len(matches) == 1:
-            actuation.execute_adb_action(
-                json_action.JSONAction(action_type="click", index=matches[0]),
-                elements, (0, 0), env.controller,
-            )
-            ready = False
-          elif not matches and any(item.text in address_bar for item in elements):
-            if ready:
-              return
-            ready = True
-          else:
-            ready = False
+        if not (activity or "").startswith(package + "/"):
+          time.sleep(0.5)
+          continue
+        remaining = int(deadline - time.monotonic())
+        if remaining < 3:
+          break
+        response = adb_utils.issue_generic_request(
+            ["shell", "rm", "-f", dump_path, "&&", "uiautomator", "dump", dump_path,
+             "&&", "cat", dump_path],
+            env.controller,
+            timeout_sec=min(5, remaining),
+        )
+        output = response.generic.output.decode("utf-8")
+        begin = output.find("<?xml")
+        end = output.find("</hierarchy>", begin)
+        if begin < 0 or end < 0:
+          stage = "waiting for live UI hierarchy"
+          continue
+        elements = representation_utils.xml_dump_to_ui_elements(
+            output[begin:end + len("</hierarchy>")]
+        )
+        if adb_utils.get_current_activity(env.controller)[0] != activity:
+          continue
+        elements = [item for item in elements if item.package_name == package]
+        first_run = activity.endswith(".FirstRunActivity")
+        matches = [
+            i for i, item in enumerate(elements)
+            if item.text in choices and item.is_enabled and item.is_clickable
+            and item.bbox_pixels is not None
+        ]
+        if first_run and len(matches) == 1:
+          stage = "onboarding choice: " + elements[matches[0]].text
+          actuation.execute_adb_action(
+              json_action.JSONAction(action_type="click", index=matches[0]),
+              elements, (0, 0), env.controller,
+          )
+        elif not first_run and any(
+            item.text in address_bar
+            or item.resource_id in {f"{package}:id/url_bar", f"{package}:id/search_box_text"}
+            for item in elements
+        ):
+          return
         else:
-          ready = False
+          stage = "Chrome onboarding visible" if first_run else "waiting for address bar"
         time.sleep(0.5)
-      raise RuntimeError("Chrome first-run setup did not reach its address bar")
+      raise RuntimeError(f"Chrome first-run setup did not reach its address bar ({stage})")
     finally:
       adb_utils.close_app(cls.app_name, env.controller)
 
