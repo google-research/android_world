@@ -21,8 +21,12 @@ Interface.
 
 import abc
 import os
+import re
+import shlex
+import subprocess
 import time
 from typing import Iterable
+from xml.etree import ElementTree
 from absl import logging
 from android_world.env import actuation
 from android_world.env import adb_utils
@@ -163,72 +167,88 @@ class ChromeApp(AppSetup):
 
   @classmethod
   def finish_first_run(cls, env: interface.AsyncEnv) -> None:
-    """Complete Chrome onboarding using the current foreground UI hierarchy."""
-    choices = {"Accept & continue", "Use without an account", "No thanks"}
-    address_bar = {"Search or type web address", "Search or enter address"}
+    """Completes Chrome onboarding within a single setup deadline."""
     package = cls.package_name()
-    component = adb_utils.get_adb_activity(cls.app_name)
-    dump_path = "/data/local/tmp/androidworld-chrome-first-run.xml"
-    adb_utils.check_ok(
-        adb_utils.issue_generic_request(
-            ["shell", "am", "start", "-n", component], env.controller,
-            timeout_sec=15,
-        ),
-        "Chrome first-run launch failed",
+    activity = adb_utils.get_adb_activity(cls.app_name)
+    if not activity:
+      raise RuntimeError("Chrome launch activity is not configured")
+    component = shlex.quote(activity)
+    choices = {"Accept & continue", "Use without an account", "No thanks"}
+    address_ids = {f"{package}:id/url_bar", f"{package}:id/search_box_text"}
+    address_labels = {"Search or type web address", "Search or enter address"}
+    # The Android-side timeout also stops the capture when the host loses its
+    # connection. A failed capture must never restart the shared ADB server.
+    dump = (
+        'path=$(mktemp /data/local/tmp/aw-chrome.XXXXXX) || exit 1; '
+        'trap \'rm -f "$path"\' EXIT; '
+        'timeout -s KILL 4 uiautomator dump "$path" >/dev/null && cat "$path"'
     )
-    stage = "waiting for Chrome"
+    deadline = time.monotonic() + 30
+    stage = "launching Chrome"
+
+    def shell(command: str, limit: float) -> str:
+      remaining = deadline - time.monotonic()
+      if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+      return env.controller.adb_shell_once(command, min(limit, remaining))
+
     try:
-      deadline = time.monotonic() + 25
+      shell(f"am start -n {component}", 4)
+      stage = "waiting for the address bar"
       while time.monotonic() < deadline:
-        activity, _ = adb_utils.get_current_activity(env.controller)
-        if not (activity or "").startswith(package + "/"):
-          time.sleep(0.5)
-          continue
-        remaining = int(deadline - time.monotonic())
-        if remaining < 3:
-          break
-        response = adb_utils.issue_generic_request(
-            ["shell", "rm", "-f", dump_path, "&&", "uiautomator", "dump", dump_path,
-             "&&", "cat", dump_path],
-            env.controller,
-            timeout_sec=min(5, remaining),
-        )
-        output = response.generic.output.decode("utf-8")
-        begin = output.find("<?xml")
-        end = output.find("</hierarchy>", begin)
-        if begin < 0 or end < 0:
-          stage = "waiting for live UI hierarchy"
-          continue
-        elements = representation_utils.xml_dump_to_ui_elements(
-            output[begin:end + len("</hierarchy>")]
-        )
-        if adb_utils.get_current_activity(env.controller)[0] != activity:
-          continue
-        elements = [item for item in elements if item.package_name == package]
-        first_run = activity.endswith(".FirstRunActivity")
-        matches = [
-            i for i, item in enumerate(elements)
-            if item.text in choices and item.is_enabled and item.is_clickable
-            and item.bbox_pixels is not None
-        ]
-        if first_run and len(matches) == 1:
-          stage = "onboarding choice: " + elements[matches[0]].text
-          actuation.execute_adb_action(
-              json_action.JSONAction(action_type="click", index=matches[0]),
-              elements, (0, 0), env.controller,
+        try:
+          output = shell(dump, 5)
+          begin = output.find("<hierarchy")
+          end = output.find("</hierarchy>", begin)
+          if begin == -1 or end == -1:
+            raise ElementTree.ParseError("Missing UI hierarchy")
+          xml = output[begin:end + len("</hierarchy>")]
+          elements = representation_utils.xml_dump_to_ui_elements(xml)
+          chrome = [
+              item for item in elements if item.package_name == package
+          ]
+          notification_prompt = any(
+              item.resource_id == f"{package}:id/notification_permission_rationale_title"
+              for item in chrome
           )
-        elif not first_run and any(
-            item.text in address_bar
-            or item.resource_id in {f"{package}:id/url_bar", f"{package}:id/search_box_text"}
-            for item in elements
-        ):
-          return
-        else:
-          stage = "Chrome onboarding visible" if first_run else "waiting for address bar"
-        time.sleep(0.5)
-      raise RuntimeError(f"Chrome first-run setup did not reach its address bar ({stage})")
+          if not notification_prompt and any(
+              item.resource_id in address_ids or item.text in address_labels
+              for item in chrome
+          ):
+            return
+          buttons = [
+              item for item in chrome
+              if item.text in choices and item.is_enabled and item.is_clickable
+              and item.bbox_pixels is not None
+          ]
+          if len(buttons) == 1:
+            foreground = shell("dumpsys activity activities", 2)
+            chrome_activity = re.search(
+                rf"(?:topResumedActivity|mResumedActivity).+{re.escape(package)}/([^\s}}]+)",
+                foreground,
+            )
+            button = buttons[0]
+            if chrome_activity and (
+                chrome_activity[1].endswith(".FirstRunActivity")
+                or (
+                    notification_prompt
+                    and button.resource_id == f"{package}:id/negative_button"
+                )
+            ):
+              stage = f"after confirming {button.text!r}"
+              x, y = button.bbox_pixels.center
+              shell(f"input tap {int(x)} {int(y)}", 3)
+        except (subprocess.SubprocessError, ElementTree.ParseError) as error:
+          logging.debug(
+              "Chrome onboarding observation unavailable: %s", type(error).__name__
+          )
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+      raise RuntimeError(f"Chrome did not reach its address bar ({stage})")
     finally:
-      adb_utils.close_app(cls.app_name, env.controller)
+      try:
+        env.controller.adb_shell_once(f"am force-stop {shlex.quote(package)}", 3)
+      except subprocess.SubprocessError:
+        logging.warning("Could not close Chrome after onboarding", exc_info=True)
 
 
 class ClockApp(AppSetup):

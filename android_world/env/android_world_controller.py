@@ -17,6 +17,7 @@
 import contextlib
 import enum
 import os
+import subprocess
 import time
 from typing import Any
 from typing import cast
@@ -193,6 +194,15 @@ class AndroidWorldController(base_wrapper.BaseWrapper):
   @property
   def env(self) -> env_interface.AndroidEnvInterface:
     return self._env
+
+  def adb_shell_once(self, command: str, timeout: float) -> str:
+    """Runs a shell command once without recycling the shared ADB server."""
+    simulator = self._original_env._coordinator._simulator  # pylint: disable=protected-access
+    adb = simulator.create_adb_controller().command_prefix()
+    return subprocess.check_output(
+        [*adb, 'shell', command], stderr=subprocess.STDOUT,
+        timeout=timeout, text=True, encoding='utf-8', errors='replace',
+    )
 
   def refresh_env(self):
     # pylint: disable=protected-access
