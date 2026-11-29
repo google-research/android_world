@@ -37,6 +37,11 @@ def _snapshot_path(app_name: str) -> str:
   )
 
 
+def has_snapshot(app_name: str, env: env_interface.AndroidEnvInterface) -> bool:
+  """Returns whether an app has a saved initial state."""
+  return file_utils.check_directory_exists(_snapshot_path(app_name), env)
+
+
 def clear_snapshot(
     app_name: str,
     env: env_interface.AndroidEnvInterface,

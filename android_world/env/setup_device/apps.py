@@ -21,11 +21,16 @@ Interface.
 
 import abc
 import os
+import re
+import shlex
+import subprocess
 import time
 from typing import Iterable
+from xml.etree import ElementTree
 from absl import logging
 from android_world.env import adb_utils
 from android_world.env import interface
+from android_world.env import representation_utils
 from android_world.env import tools
 from android_world.task_evals.information_retrieval import joplin_app_utils
 from android_world.utils import file_utils
@@ -156,23 +161,92 @@ class ChromeApp(AppSetup):
   @classmethod
   def setup(cls, env: interface.AsyncEnv) -> None:
     super().setup(env)
+    cls.finish_first_run(env)
 
-    # Click through onboarding screens during first time launch.
-    adb_utils.launch_app(cls.app_name, env.controller)
+  @classmethod
+  def finish_first_run(cls, env: interface.AsyncEnv) -> None:
+    """Completes Chrome onboarding within a single setup deadline."""
+    package = cls.package_name()
+    activity = adb_utils.get_adb_activity(cls.app_name)
+    if not activity:
+      raise RuntimeError("Chrome launch activity is not configured")
+    component = shlex.quote(activity)
+    choices = {"Accept & continue", "Use without an account", "No thanks"}
+    address_ids = {f"{package}:id/url_bar", f"{package}:id/search_box_text"}
+    address_labels = {"Search or type web address", "Search or enter address"}
+    # The Android-side timeout also stops the capture when the host loses its
+    # connection. A failed capture must never restart the shared ADB server.
+    dump = (
+        'path=$(mktemp /data/local/tmp/aw-chrome.XXXXXX) || exit 1; '
+        'trap \'rm -f "$path"\' EXIT; '
+        'timeout -s KILL 4 uiautomator dump "$path" >/dev/null && cat "$path"'
+    )
+    deadline = time.monotonic() + 30
+    stage = "launching Chrome"
+
+    def shell(command: str, limit: float) -> str:
+      remaining = deadline - time.monotonic()
+      if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+      return env.controller.adb_shell_once(command, min(limit, remaining))
+
     try:
-      controller = tools.AndroidToolController(env=env.controller)
-      time.sleep(2.0)
-      # Welcome screen.
-      controller.click_element("Accept & continue")
-      time.sleep(2.0)
-      # Turn on sync?
-      controller.click_element("No thanks")
-      time.sleep(2.0)
-      # Enable notifications?
-      controller.click_element("No thanks")
-      time.sleep(2.0)
+      shell(f"am start -n {component}", 4)
+      stage = "waiting for the address bar"
+      while time.monotonic() < deadline:
+        try:
+          output = shell(dump, 5)
+          begin = output.find("<hierarchy")
+          end = output.find("</hierarchy>", begin)
+          if begin == -1 or end == -1:
+            raise ElementTree.ParseError("Missing UI hierarchy")
+          xml = output[begin:end + len("</hierarchy>")]
+          elements = representation_utils.xml_dump_to_ui_elements(xml)
+          chrome = [
+              item for item in elements if item.package_name == package
+          ]
+          notification_prompt = any(
+              item.resource_id == f"{package}:id/notification_permission_rationale_title"
+              for item in chrome
+          )
+          if not notification_prompt and any(
+              item.resource_id in address_ids or item.text in address_labels
+              for item in chrome
+          ):
+            return
+          buttons = [
+              item for item in chrome
+              if item.text in choices and item.is_enabled and item.is_clickable
+              and item.bbox_pixels is not None
+          ]
+          if len(buttons) == 1:
+            foreground = shell("dumpsys activity activities", 2)
+            chrome_activity = re.search(
+                rf"(?:topResumedActivity|mResumedActivity).+{re.escape(package)}/([^\s}}]+)",
+                foreground,
+            )
+            button = buttons[0]
+            if chrome_activity and (
+                chrome_activity[1].endswith(".FirstRunActivity")
+                or (
+                    notification_prompt
+                    and button.resource_id == f"{package}:id/negative_button"
+                )
+            ):
+              stage = f"after confirming {button.text!r}"
+              x, y = button.bbox_pixels.center
+              shell(f"input tap {int(x)} {int(y)}", 3)
+        except (subprocess.SubprocessError, ElementTree.ParseError) as error:
+          logging.debug(
+              "Chrome onboarding observation unavailable: %s", type(error).__name__
+          )
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+      raise RuntimeError(f"Chrome did not reach its address bar ({stage})")
     finally:
-      adb_utils.close_app(cls.app_name, env.controller)
+      try:
+        env.controller.adb_shell_once(f"am force-stop {shlex.quote(package)}", 3)
+      except subprocess.SubprocessError:
+        logging.warning("Could not close Chrome after onboarding", exc_info=True)
 
 
 class ClockApp(AppSetup):
