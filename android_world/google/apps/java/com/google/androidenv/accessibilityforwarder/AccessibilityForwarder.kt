@@ -36,23 +36,33 @@ class AccessibilityForwarder(
   }
 ) : AccessibilityService() {
 
-  init {
-    // Spawn long-running thread for periodically logging the tree.
-    Thread(
-        Runnable {
-          while (LogFlags.a11yTreePeriodMs > 0) {
-            try {
-              val windows = this.windows
-              logAccessibilityTree(windows)
-            } catch (e: ConcurrentModificationException) {
-              continue
-            }
+  private var treeForwarder: Thread? = null
 
-            Thread.sleep(/* millis= */ LogFlags.a11yTreePeriodMs)
+  override fun onServiceConnected() {
+    super.onServiceConnected()
+    if (treeForwarder?.isAlive == true) return
+
+    // Android attaches the service context and accessibility connection before this callback.
+    treeForwarder = Thread {
+      try {
+        while (!Thread.currentThread().isInterrupted && LogFlags.a11yTreePeriodMs > 0) {
+          try {
+            logAccessibilityTree(windows)
+          } catch (e: ConcurrentModificationException) {
+            // Retry after the next interval if the window list changed during collection.
           }
+          Thread.sleep(LogFlags.a11yTreePeriodMs)
         }
-      )
-      .start()
+      } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+      }
+    }.also { it.start() }
+  }
+
+  override fun onDestroy() {
+    treeForwarder?.interrupt()
+    treeForwarder = null
+    super.onDestroy()
   }
 
   // grpcStub has a backing property that can be reset to null.
