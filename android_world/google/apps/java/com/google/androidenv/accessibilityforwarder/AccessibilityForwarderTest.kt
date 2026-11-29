@@ -11,8 +11,8 @@ import io.grpc.inprocess.InProcessServerBuilder
 import io.grpc.testing.GrpcCleanupRule
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import org.junit.Assert.assertFalse
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +65,7 @@ class AccessibilityForwarderTest {
     LogFlags.a11yTreePeriodMs = a11yTreePeriodMs
     LogFlags.grpcHost = grpcHost
     LogFlags.grpcPort = grpcPort
+    LogFlags.logUsingGRPC = true
     LogFlags.logUsingInternalStorage = false
     forwarder = AccessibilityForwarder({ _, _ -> channel })
     if (a11yWindows == null) {
