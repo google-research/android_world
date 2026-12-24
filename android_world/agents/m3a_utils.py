@@ -460,10 +460,15 @@ def generate_eval_html_report(
   )
 
   for index, task_result in enumerate(task_results):
+    is_successful = task_result['is_successful']
     if (
         fail_only
-        and isinstance(task_result['is_successful'], bool)
-        and task_result['is_successful']
+        and is_successful is not None
+        and not (
+            isinstance(is_successful, (float, np.floating))
+            and np.isnan(is_successful)
+        )
+        and bool(is_successful)
     ):
       continue
     html_str += (
@@ -497,13 +502,15 @@ def generate_single_task_html_for_gpt4_text(task_result: dict[str, Any]) -> str:
     """
   n_step = len(task_result['episode_data']['summary'])
   for i in range(n_step):
-    reason, action = parse_reason_action_output(
-        task_result['episode_data']['action_output'][i]
-    )
+    raw_output = task_result['episode_data']['action_output'][i]
+    if raw_output:
+      reason, action = parse_reason_action_output(raw_output)
+    else:
+      reason, action = None, None
     html_str += f"""
       <p>Step {str(i)} <br>
-      Reason: {reason}<br>
-      Action: {action}<br>
+      Reason: {reason if reason else 'Output not in correct format.'}<br>
+      Action: {action if action else 'Output not in correct format.'}<br>
       Summary: {task_result['episode_data']['summary'][i]}</p>
       """
     if task_result['episode_data']['before_screenshot'][i] is not None:
