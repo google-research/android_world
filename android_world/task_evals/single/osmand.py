@@ -141,7 +141,7 @@ def _waypoint_matches_location(
     distance.
   """
   name = waypoint.find('gpx:name', _FAVORITES_XML_NAMESPACES)
-  if name is not None and location in name.text:  # pyrefly: ignore[not-iterable]
+  if name is not None and name.text is not None and location in name.text:
     return True
   lat, lon = [float(waypoint.attrib.get(x)) for x in ('lat', 'lon')]  # pyrefly: ignore[bad-argument-type]
   if location in _PRELOADED_MAP_LOCATIONS.keys():
