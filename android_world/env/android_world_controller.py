@@ -162,10 +162,12 @@ class AndroidWorldController(base_wrapper.BaseWrapper):
   def __init__(
       self,
       env: env_interface.AndroidEnvInterface,
-      a11y_method: A11yMethod = A11yMethod.A11Y_FORWARDER_APP,
+      a11y_method: A11yMethod | None = None,
       install_a11y_forwarding_app: bool = True,
   ):
     self._original_env = env
+    if a11y_method is None:
+      a11y_method = A11yMethod.A11Y_FORWARDER_APP
     if a11y_method == A11yMethod.A11Y_FORWARDER_APP:
       self._env = apply_a11y_forwarder_app_wrapper(
           env, install_a11y_forwarding_app
@@ -200,6 +202,7 @@ class AndroidWorldController(base_wrapper.BaseWrapper):
         console_port=self.env._coordinator._simulator._config.emulator_launcher.emulator_console_port,  # pyrefly: ignore[missing-attribute]
         adb_path=self.env._coordinator._simulator._config.adb_controller.adb_path,  # pyrefly: ignore[missing-attribute]
         grpc_port=self.env._coordinator._simulator._config.emulator_launcher.grpc_port,  # pyrefly: ignore[missing-attribute]
+        a11y_method=self._a11y_method,
     ).env
     # pylint: enable=protected-access
 
@@ -306,6 +309,7 @@ def get_controller(
     console_port: int = 5554,
     adb_path: str = DEFAULT_ADB_PATH,
     grpc_port: int = 8554,
+    a11y_method: A11yMethod | None = None,
 ) -> AndroidWorldController:
   """Creates a controller by connecting to an existing Android environment."""
 
@@ -328,4 +332,4 @@ def get_controller(
   )
   android_env_instance = loader.load(config)
   logging.info('Setting up AndroidWorldController.')
-  return AndroidWorldController(android_env_instance)
+  return AndroidWorldController(android_env_instance, a11y_method=a11y_method)
