@@ -20,7 +20,9 @@ from typing import Any
 from android_world.env import adb_utils
 from android_world.env import device_constants
 from android_world.env import interface
+from android_world.env.setup_device import apps
 from android_world.task_evals import task_eval
+from android_world.utils import app_snapshot
 from android_world.task_evals.utils import user_data_generation
 from android_world.utils import datetime_utils
 from android_world.utils import file_utils
@@ -53,6 +55,14 @@ class BrowserTask(task_eval.TaskEval):
     )
     time.sleep(1.0)
 
+  def _initialize_apps(self, env: interface.AsyncEnv) -> None:
+    # Keep an account-free Chrome baseline. Clearing app data after restoring
+    # the snapshot makes every browser trial depend on the first-run UI again.
+    if not app_snapshot.has_snapshot('chrome', env.controller):
+      apps.ChromeApp.setup(env)
+      app_snapshot.save_snapshot('chrome', env.controller)
+    app_snapshot.restore_snapshot('chrome', env.controller)
+
   def initialize_task(self, env: interface.AsyncEnv):
     super().initialize_task(env)
     user_data_generation.clear_device_storage(env)
@@ -60,10 +70,6 @@ class BrowserTask(task_eval.TaskEval):
         adb_utils.get_adb_activity('chrome')  # pyrefly: ignore[bad-argument-type]
     )
 
-    adb_utils.clear_app_data(
-        chrome_activity,
-        env.controller,
-    )
     adb_utils.grant_permissions(
         chrome_activity,
         'android.permission.POST_NOTIFICATIONS',
@@ -87,10 +93,6 @@ class BrowserTask(task_eval.TaskEval):
   def tear_down(self, env: interface.AsyncEnv):
     super().tear_down(env)
     user_data_generation.clear_device_storage(env)
-    adb_utils.clear_app_data(
-        adb_utils.extract_package_name(adb_utils.get_adb_activity('chrome')),  # pyrefly: ignore[bad-argument-type]
-        env.controller,
-    )
     datetime_utils.toggle_auto_settings(
         env.controller, datetime_utils.Toggle.OFF
     )

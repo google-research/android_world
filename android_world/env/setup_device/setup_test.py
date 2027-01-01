@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import subprocess
 from unittest import mock
 
 from absl.testing import absltest
@@ -22,6 +23,7 @@ from android_world.env import interface
 from android_world.env import tools
 from android_world.env.setup_device import apps
 from android_world.env.setup_device import setup
+from android_world.task_evals.single import browser
 from android_world.utils import app_snapshot
 
 
@@ -49,6 +51,102 @@ class GetAppListToSetupTest(absltest.TestCase):
     task_ids = ["SimpleCalendarProCreateEvent"]
     expected_apps = (apps.SimpleCalendarProApp,)
     self.assertCountEqual(setup.get_app_list_to_setup(task_ids), expected_apps)
+
+
+class ChromeOnboardingTest(absltest.TestCase):
+
+  def test_retries_timed_out_observation_and_requires_chrome_address_bar(self):
+    env = mock.Mock()
+    shell = env.controller.adb_shell_once
+    shell.side_effect = [
+        "",
+        subprocess.TimeoutExpired("uiautomator dump", 5),
+        '<hierarchy><node package="com.android.launcher" text="Search or '
+        'type web address"/></hierarchy>',
+        '<hierarchy><node package="com.android.chrome" '
+        'resource-id="com.android.chrome:id/url_bar"/></hierarchy>',
+        "",
+    ]
+
+    apps.ChromeApp.finish_first_run(env)
+
+    self.assertLen(shell.call_args_list, 5)
+    self.assertEqual(shell.call_args.args[0], "am force-stop com.android.chrome")
+    self.assertLessEqual(shell.call_args_list[1].args[1], 5)
+
+  def test_never_taps_a_welcome_choice_after_chrome_leaves_the_foreground(self):
+    env = mock.Mock()
+    shell = env.controller.adb_shell_once
+    shell.side_effect = [
+        "",
+        '<hierarchy><node package="com.android.chrome" text="No thanks" '
+        'clickable="true" enabled="true" bounds="[0,0][10,10]"/></hierarchy>',
+        "topResumedActivity=ActivityRecord{ com.android.launcher/.Launcher }",
+        '<hierarchy><node package="com.android.chrome" '
+        'resource-id="com.android.chrome:id/url_bar"/></hierarchy>',
+        "",
+    ]
+
+    apps.ChromeApp.finish_first_run(env)
+
+    self.assertLen(shell.call_args_list, 5)
+    self.assertTrue(all("input tap" not in call.args[0] for call in shell.call_args_list))
+
+  def test_dismisses_only_the_chrome_notification_prompt_after_onboarding(self):
+    env = mock.Mock()
+    shell = env.controller.adb_shell_once
+    shell.side_effect = [
+        "",
+        '<hierarchy><node package="com.android.chrome" '
+        'resource-id="com.android.chrome:id/notification_permission_rationale_title"/>'
+        '<node package="com.android.chrome" text="No thanks" '
+        'resource-id="com.android.chrome:id/negative_button" '
+        'clickable="true" enabled="true" bounds="[0,0][10,10]"/></hierarchy>',
+        "topResumedActivity=ActivityRecord{ com.android.chrome/.Main }",
+        "",
+        '<hierarchy><node package="com.android.chrome" '
+        'resource-id="com.android.chrome:id/url_bar"/></hierarchy>',
+        "",
+    ]
+
+    apps.ChromeApp.finish_first_run(env)
+
+    self.assertEqual(shell.call_args_list[3].args[0], "input tap 5 5")
+
+  def test_taps_welcome_choice_in_android_13_foreground_output(self):
+    env = mock.Mock()
+    shell = env.controller.adb_shell_once
+    shell.side_effect = [
+        "",
+        '<hierarchy><node package="com.android.chrome" text="Accept &amp; continue" '
+        'clickable="true" enabled="true" bounds="[0,0][10,10]"/></hierarchy>',
+        "topResumedActivity=ActivityRecord{abcd u0 "
+        "com.android.chrome/org.chromium.chrome.browser.firstrun.FirstRunActivity} t2}",
+        "",
+        '<hierarchy><node package="com.android.chrome" '
+        'resource-id="com.android.chrome:id/url_bar"/></hierarchy>',
+        "",
+    ]
+
+    apps.ChromeApp.finish_first_run(env)
+
+    self.assertEqual(shell.call_args_list[3].args[0], "input tap 5 5")
+
+  @mock.patch.object(app_snapshot, "restore_snapshot")
+  @mock.patch.object(app_snapshot, "save_snapshot")
+  @mock.patch.object(app_snapshot, "has_snapshot", side_effect=[False, True])
+  @mock.patch.object(apps.ChromeApp, "setup")
+  def test_browser_tasks_reuse_the_prepared_chrome_state(
+      self, prepare, unused_has_snapshot, save, restore
+  ):
+    env = mock.Mock()
+    for _ in range(2):
+      task = browser.BrowserDraw({"browser_task_seed": 30})
+      task._initialize_apps(env)  # pylint: disable=protected-access
+
+    prepare.assert_called_once_with(env)
+    save.assert_called_once_with("chrome", env.controller)
+    self.assertEqual(restore.call_args_list, [mock.call("chrome", env.controller)] * 2)
 
 
 class SetupTest(absltest.TestCase):
