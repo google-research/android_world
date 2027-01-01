@@ -9,12 +9,16 @@ import io.grpc.StatusException
 import io.grpc.inprocess.InProcessChannelBuilder
 import io.grpc.inprocess.InProcessServerBuilder
 import io.grpc.testing.GrpcCleanupRule
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestParameterInjector
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestParameterInjector::class)
 class AccessibilityForwarderTest {
@@ -55,11 +59,13 @@ class AccessibilityForwarderTest {
     grpcHost: String = "10.0.2.2",
     grpcPort: Int = 0,
     a11yWindows: MutableList<AccessibilityWindowInfo>? = null,
+    connect: Boolean = true,
   ) {
     LogFlags.logAccessibilityTree = logAccessibilityTree
     LogFlags.a11yTreePeriodMs = a11yTreePeriodMs
     LogFlags.grpcHost = grpcHost
     LogFlags.grpcPort = grpcPort
+    LogFlags.logUsingGRPC = true
     LogFlags.logUsingInternalStorage = false
     forwarder = AccessibilityForwarder({ _, _ -> channel })
     if (a11yWindows == null) {
@@ -67,6 +73,37 @@ class AccessibilityForwarderTest {
     } else {
       shadowOf(forwarder).setWindows(a11yWindows)
     }
+    if (connect) connectForwarder()
+  }
+
+  private fun connectForwarder() {
+    ReflectionHelpers.callInstanceMethod<Unit>(forwarder, "onServiceConnected")
+  }
+
+  @After
+  fun destroyForwarder() {
+    if (::forwarder.isInitialized) forwarder.onDestroy()
+  }
+
+  @Test
+  fun periodicForwarding_waitsForServiceConnection() {
+    val forestReceived = CountDownLatch(1)
+    fakeA11yService.sendForestChecker = {
+      forestReceived.countDown()
+      ""
+    }
+    createForwarder(
+      logAccessibilityTree = true,
+      a11yTreePeriodMs = 10,
+      grpcPort = 1234,
+      connect = false,
+    )
+
+    assertThat(forestReceived.await(200, TimeUnit.MILLISECONDS)).isFalse()
+
+    connectForwarder()
+
+    assertThat(forestReceived.await(3, TimeUnit.SECONDS)).isTrue()
   }
 
   @Test
