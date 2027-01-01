@@ -61,6 +61,19 @@ class TestOsmAndFavorite(absltest.TestCase):
 
     self.assertTrue(coords_are_contained)
 
+  def test_favorites_contains_coords_with_empty_name_element(self):
+    favorites = ElementTree.fromstring("""
+        <gpx xmlns="http://www.topografix.com/GPX/1/1">
+          <wpt lat="47.1069970" lon="9.5274854"><name/></wpt>
+        </gpx>
+        """)
+
+    coords_are_contained = osmand._favorites_contains(
+        favorites, "47.1069970, 9.5274854"
+    )
+
+    self.assertTrue(coords_are_contained)
+
   def test_random_favorite_location(self):
     # Observed locations given the set PRNG seed value below. The actual sampled
     # random locations may change and break this test but be stochastically
